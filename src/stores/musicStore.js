@@ -353,9 +353,31 @@ export const useMusicStore = defineStore('music', () => {
         isMiniMode.value = !isMiniMode.value
     }
 
+    const isLocalTrack = (track) => {
+        return track && track.source === 'local'
+    }
+
+    const sanitizeTrackForStorage = (track) => {
+        if (isLocalTrack(track)) {
+            return null
+        }
+        const { file, ...safeTrack } = track
+        return safeTrack
+    }
+
+    const sanitizePlaylistForStorage = (playlist) => {
+        return {
+            ...playlist,
+            tracks: playlist.tracks
+                .map(sanitizeTrackForStorage)
+                .filter(t => t !== null)
+        }
+    }
+
     // Save playlists to localStorage
     const savePlaylists = () => {
-        localStorage.setItem('playlists', JSON.stringify(playlists.value))
+        const sanitizedPlaylists = playlists.value.map(sanitizePlaylistForStorage)
+        localStorage.setItem('playlists', JSON.stringify(sanitizedPlaylists))
     }
 
     // Load playlists from localStorage
@@ -363,7 +385,11 @@ export const useMusicStore = defineStore('music', () => {
         const saved = localStorage.getItem('playlists')
         if (saved) {
             try {
-                playlists.value = JSON.parse(saved)
+                const loaded = JSON.parse(saved)
+                playlists.value = loaded.map(pl => ({
+                    ...pl,
+                    tracks: pl.tracks.filter(t => !isLocalTrack(t))
+                }))
             } catch (err) {
                 console.error('Failed to load playlists:', err)
             }
@@ -372,22 +398,26 @@ export const useMusicStore = defineStore('music', () => {
 
     // Save play history
     const savePlayHistory = (track) => {
+        if (isLocalTrack(track)) {
+            return
+        }
         const history = JSON.parse(localStorage.getItem('playHistory') || '[]')
         history.unshift({
-            ...track,
+            ...sanitizeTrackForStorage(track),
             playedAt: Date.now()
         })
-        // Keep only last 50 tracks
         localStorage.setItem('playHistory', JSON.stringify(history.slice(0, 50)))
     }
 
     // Save current position for resume
     const savePosition = () => {
-        if (currentTrack.value) {
+        if (currentTrack.value && !isLocalTrack(currentTrack.value)) {
             localStorage.setItem('lastTrack', JSON.stringify({
-                track: currentTrack.value,
+                track: sanitizeTrackForStorage(currentTrack.value),
                 time: currentTime.value
             }))
+        } else {
+            localStorage.removeItem('lastTrack')
         }
     }
 
@@ -397,14 +427,34 @@ export const useMusicStore = defineStore('music', () => {
         if (saved) {
             try {
                 const { track, time } = JSON.parse(saved)
-                currentTrack.value = track
-                if (audioElement.value) {
-                    audioElement.value.src = track.url
-                    audioElement.value.currentTime = time
+                if (!isLocalTrack(track) && track.url) {
+                    currentTrack.value = track
+                    if (audioElement.value) {
+                        audioElement.value.src = track.url
+                        audioElement.value.currentTime = time
+                    }
+                } else {
+                    localStorage.removeItem('lastTrack')
                 }
             } catch (err) {
                 console.error('Failed to load last position:', err)
+                localStorage.removeItem('lastTrack')
             }
+        }
+    }
+
+    const cleanupLegacyLocalData = () => {
+        try {
+            const historyStr = localStorage.getItem('playHistory')
+            if (historyStr) {
+                const history = JSON.parse(historyStr)
+                const cleanedHistory = history.filter(t => !isLocalTrack(t))
+                if (cleanedHistory.length !== history.length) {
+                    localStorage.setItem('playHistory', JSON.stringify(cleanedHistory))
+                }
+            }
+        } catch (err) {
+            console.error('Failed to cleanup legacy history:', err)
         }
     }
 
@@ -415,7 +465,6 @@ export const useMusicStore = defineStore('music', () => {
 
     // ========== Watchers ==========
     watch(currentTime, () => {
-        // Save position every 5 seconds
         if (Math.floor(currentTime.value) % 5 === 0) {
             savePosition()
         }
@@ -423,6 +472,9 @@ export const useMusicStore = defineStore('music', () => {
 
     // Initialize theme
     document.documentElement.setAttribute('data-theme', theme.value)
+
+    // Cleanup legacy data first
+    cleanupLegacyLocalData()
 
     // Load saved data
     loadPlaylists()
