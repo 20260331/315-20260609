@@ -55,6 +55,18 @@ export const useMusicStore = defineStore('music', () => {
         return (currentTime.value / duration.value) * 100
     })
 
+    // ========== Helpers ==========
+    const pendingRestore = ref(null)
+
+    const isLocalTrack = (track) => {
+        return track && track.source === 'local'
+    }
+
+    const stripNonSerializable = (track) => {
+        const { file, ...rest } = track
+        return rest
+    }
+
     // ========== Actions ==========
 
     // Initialize audio element
@@ -89,6 +101,14 @@ export const useMusicStore = defineStore('music', () => {
 
         // Set initial volume
         audio.volume = volume.value
+
+        // Restore pending position after audio element is ready
+        if (pendingRestore.value) {
+            const { track, time } = pendingRestore.value
+            audio.src = track.url
+            audio.currentTime = time
+            pendingRestore.value = null
+        }
     }
 
     // Play track
@@ -120,6 +140,9 @@ export const useMusicStore = defineStore('music', () => {
 
             // 先设置当前歌曲，这样界面会立即更新
             currentTrack.value = track
+            if (isLocalTrack(track)) {
+                localStorage.removeItem('lastTrack')
+            }
             console.log('✅ 已设置 currentTrack:', currentTrack.value.title)
 
             // 如果是网易云音乐，需要先获取真实的播放 URL
@@ -355,7 +378,13 @@ export const useMusicStore = defineStore('music', () => {
 
     // Save playlists to localStorage
     const savePlaylists = () => {
-        localStorage.setItem('playlists', JSON.stringify(playlists.value))
+        const data = playlists.value.map(p => ({
+            ...p,
+            tracks: p.tracks
+                .filter(t => !isLocalTrack(t))
+                .map(stripNonSerializable)
+        }))
+        localStorage.setItem('playlists', JSON.stringify(data))
     }
 
     // Load playlists from localStorage
@@ -363,7 +392,11 @@ export const useMusicStore = defineStore('music', () => {
         const saved = localStorage.getItem('playlists')
         if (saved) {
             try {
-                playlists.value = JSON.parse(saved)
+                const parsed = JSON.parse(saved)
+                playlists.value = parsed.map(p => ({
+                    ...p,
+                    tracks: p.tracks.filter(t => !isLocalTrack(t))
+                }))
             } catch (err) {
                 console.error('Failed to load playlists:', err)
             }
@@ -372,9 +405,10 @@ export const useMusicStore = defineStore('music', () => {
 
     // Save play history
     const savePlayHistory = (track) => {
+        if (isLocalTrack(track)) return
         const history = JSON.parse(localStorage.getItem('playHistory') || '[]')
         history.unshift({
-            ...track,
+            ...stripNonSerializable(track),
             playedAt: Date.now()
         })
         // Keep only last 50 tracks
@@ -383,12 +417,15 @@ export const useMusicStore = defineStore('music', () => {
 
     // Save current position for resume
     const savePosition = () => {
-        if (currentTrack.value) {
-            localStorage.setItem('lastTrack', JSON.stringify({
-                track: currentTrack.value,
-                time: currentTime.value
-            }))
+        if (!currentTrack.value) return
+        if (isLocalTrack(currentTrack.value)) {
+            localStorage.removeItem('lastTrack')
+            return
         }
+        localStorage.setItem('lastTrack', JSON.stringify({
+            track: stripNonSerializable(currentTrack.value),
+            time: currentTime.value
+        }))
     }
 
     // Load last position
@@ -397,11 +434,12 @@ export const useMusicStore = defineStore('music', () => {
         if (saved) {
             try {
                 const { track, time } = JSON.parse(saved)
-                currentTrack.value = track
-                if (audioElement.value) {
-                    audioElement.value.src = track.url
-                    audioElement.value.currentTime = time
+                if (isLocalTrack(track)) {
+                    localStorage.removeItem('lastTrack')
+                    return
                 }
+                pendingRestore.value = { track, time }
+                currentTrack.value = track
             } catch (err) {
                 console.error('Failed to load last position:', err)
             }
