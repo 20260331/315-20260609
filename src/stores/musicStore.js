@@ -353,9 +353,21 @@ export const useMusicStore = defineStore('music', () => {
         isMiniMode.value = !isMiniMode.value
     }
 
-    // Save playlists to localStorage
+    // 判断歌曲是否为本地上传（其播放地址为 blob: URL，刷新后会失效，不可持久化）
+    const isLocalTrack = (track) => {
+        if (!track) return false
+        if (track.source === 'local') return true
+        if (typeof track.url === 'string' && track.url.startsWith('blob:')) return true
+        return false
+    }
+
+    // Save playlists to localStorage（过滤掉本地上传的歌曲，避免刷新后保留不可恢复的播放地址）
     const savePlaylists = () => {
-        localStorage.setItem('playlists', JSON.stringify(playlists.value))
+        const persistable = playlists.value.map(p => ({
+            ...p,
+            tracks: p.tracks.filter(t => !isLocalTrack(t))
+        }))
+        localStorage.setItem('playlists', JSON.stringify(persistable))
     }
 
     // Load playlists from localStorage
@@ -363,15 +375,21 @@ export const useMusicStore = defineStore('music', () => {
         const saved = localStorage.getItem('playlists')
         if (saved) {
             try {
-                playlists.value = JSON.parse(saved)
+                const parsed = JSON.parse(saved)
+                // 兼容旧数据：清理已写入但不可恢复的本地歌曲
+                playlists.value = parsed.map(p => ({
+                    ...p,
+                    tracks: Array.isArray(p.tracks) ? p.tracks.filter(t => !isLocalTrack(t)) : []
+                }))
             } catch (err) {
                 console.error('Failed to load playlists:', err)
             }
         }
     }
 
-    // Save play history
+    // Save play history（本地上传歌曲不写入历史，避免后续无法播放）
     const savePlayHistory = (track) => {
+        if (isLocalTrack(track)) return
         const history = JSON.parse(localStorage.getItem('playHistory') || '[]')
         history.unshift({
             ...track,
@@ -381,9 +399,9 @@ export const useMusicStore = defineStore('music', () => {
         localStorage.setItem('playHistory', JSON.stringify(history.slice(0, 50)))
     }
 
-    // Save current position for resume
+    // Save current position for resume（本地歌曲不保存进度，刷新后无法恢复）
     const savePosition = () => {
-        if (currentTrack.value) {
+        if (currentTrack.value && !isLocalTrack(currentTrack.value)) {
             localStorage.setItem('lastTrack', JSON.stringify({
                 track: currentTrack.value,
                 time: currentTime.value
@@ -397,6 +415,11 @@ export const useMusicStore = defineStore('music', () => {
         if (saved) {
             try {
                 const { track, time } = JSON.parse(saved)
+                // 兼容旧数据：忽略不可恢复的本地歌曲
+                if (isLocalTrack(track)) {
+                    localStorage.removeItem('lastTrack')
+                    return
+                }
                 currentTrack.value = track
                 if (audioElement.value) {
                     audioElement.value.src = track.url
